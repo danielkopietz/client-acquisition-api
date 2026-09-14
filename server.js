@@ -27,7 +27,6 @@ const N8N_BASE = process.env.N8N_BASE_URL || "https://automatisierung.automatisi
 const INTERNAL_API_KEY = process.env.INTERNAL_API_KEY || "";
 const RESET_SECRET = process.env.RESET_SECRET || "";
 
-const N8N_K1_WF00_SCAN_WEBHOOK_URL = process.env.N8N_K1_WF00_SCAN_WEBHOOK_URL || `${N8N_BASE}/k1-dashboard-scan`;
 const N8N_K1_WF01_IMPORT_WEBHOOK_URL = process.env.N8N_K1_WF01_IMPORT_WEBHOOK_URL || `${N8N_BASE}/k1-hubspot-contacts-import`;
 const N8N_K1_WF02_SELECTED_WEBHOOK_URL = process.env.N8N_K1_WF02_SELECTED_WEBHOOK_URL || process.env.N8N_K1_WF02_WEBHOOK_URL || `${N8N_BASE}/k1-selected-leads`;
 const N8N_B4S_WF02_SELECTED_WEBHOOK_URL = process.env.N8N_B4S_WF02_SELECTED_WEBHOOK_URL || "";
@@ -118,426 +117,6 @@ function firstNonEmpty(...values) {
     if (text) return text;
   }
   return "";
-}
-
-function countCsvDelimiter(line, delimiter) {
-  let count = 0;
-  let inQuotes = false;
-
-  for (let index = 0; index < line.length; index++) {
-    const char = line[index];
-    if (char === '"') {
-      if (inQuotes && line[index + 1] === '"') {
-        index++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (char === delimiter && !inQuotes) {
-      count++;
-    }
-  }
-
-  return count;
-}
-
-function detectCsvDelimiter(text) {
-  const firstLine = String(text || "")
-    .replace(/^\uFEFF/, "")
-    .split(/\r?\n/)
-    .find(line => line.trim()) || "";
-  const candidates = [",", ";", "\t", "|"];
-  return candidates
-    .map(delimiter => ({ delimiter, count: countCsvDelimiter(firstLine, delimiter) }))
-    .sort((left, right) => right.count - left.count)[0]?.count > 0
-    ? candidates
-        .map(delimiter => ({ delimiter, count: countCsvDelimiter(firstLine, delimiter) }))
-        .sort((left, right) => right.count - left.count)[0].delimiter
-    : ",";
-}
-
-function parseCsvText(text) {
-  const input = String(text || "").replace(/^\uFEFF/, "");
-  const delimiter = detectCsvDelimiter(input);
-  const matrix = [];
-  let row = [];
-  let field = "";
-  let inQuotes = false;
-
-  for (let index = 0; index < input.length; index++) {
-    const char = input[index];
-    const next = input[index + 1];
-
-    if (char === '"') {
-      if (inQuotes && next === '"') {
-        field += '"';
-        index++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-      continue;
-    }
-
-    if (char === delimiter && !inQuotes) {
-      row.push(field);
-      field = "";
-      continue;
-    }
-
-    if ((char === "\n" || char === "\r") && !inQuotes) {
-      if (char === "\r" && next === "\n") index++;
-      row.push(field);
-      if (row.some(value => cleanString(value))) matrix.push(row);
-      row = [];
-      field = "";
-      continue;
-    }
-
-    field += char;
-  }
-
-  row.push(field);
-  if (row.some(value => cleanString(value))) matrix.push(row);
-  if (matrix.length < 2) {
-    return { delimiter, headers: matrix[0] || [], rows: [] };
-  }
-
-  const headers = matrix[0].map(header => cleanString(header));
-  const rows = matrix.slice(1).map(values => {
-    const parsed = {};
-    headers.forEach((header, index) => {
-      parsed[header] = values[index] ?? "";
-    });
-    return parsed;
-  });
-
-  return { delimiter, headers, rows };
-}
-
-function normalizeCsvFieldName(value) {
-  return cleanString(value)
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, "");
-}
-
-function getCsvField(row, ...aliases) {
-  if (!row || typeof row !== "object") return "";
-  const fields = new Map(
-    Object.entries(row).map(([key, value]) => [normalizeCsvFieldName(key), value])
-  );
-
-  for (const alias of aliases) {
-    const value = fields.get(normalizeCsvFieldName(alias));
-    if (value !== undefined && cleanString(value)) return cleanString(value);
-  }
-  return "";
-}
-
-function slugifyK1ImportList(value) {
-  return cleanString(value)
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .slice(0, 54) || "hubspot_csv";
-}
-
-function normalizeK1ImportWebsite(websiteValue, domainValue, emailValue = "") {
-  let raw = firstNonEmpty(websiteValue, domainValue);
-  if (!raw && emailValue) raw = emailValue.split("@")[1] || "";
-  raw = cleanString(raw);
-  if (!raw) return { website: null, website_host: null };
-
-  if (!/^https?:\/\//i.test(raw)) raw = `https://${raw}`;
-  try {
-    const parsed = new URL(raw);
-    const host = parsed.hostname.replace(/^www\./i, "").toLowerCase();
-    return host ? { website: `https://${host}`, website_host: host } : { website: null, website_host: null };
-  } catch (_) {
-    const match = raw.match(/(?:https?:\/\/)?(?:www\.)?([^\s/?#]+\.[^\s/?#]{2,})/i);
-    const host = match?.[1]?.replace(/^www\./i, "").toLowerCase() || "";
-    return host ? { website: `https://${host}`, website_host: host } : { website: null, website_host: null };
-  }
-}
-
-function companyNameFromHost(host) {
-  const base = cleanString(host).split(".")[0] || "";
-  return base
-    .split(/[-_]+/)
-    .filter(Boolean)
-    .map(part => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(" ");
-}
-
-function parseK1ImportAddress(value) {
-  const fullAddress = cleanString(value);
-  if (!fullAddress) return { street: null, postal_code: null, city: null };
-
-  const postalMatch = fullAddress.match(/(?:^|,\s*)(\d{5})\s+(.+?)\s*$/);
-  if (!postalMatch) return { street: fullAddress, postal_code: null, city: null };
-
-  const street = fullAddress
-    .slice(0, postalMatch.index)
-    .replace(/[,\s]+$/g, "")
-    .trim();
-  return {
-    street: street || null,
-    postal_code: postalMatch[1] || null,
-    city: cleanString(postalMatch[2]) || null
-  };
-}
-
-function normalizeK1ImportRows(sourceRows, importListName, importListKey) {
-  const normalizedByKey = new Map();
-  let invalidCount = 0;
-  let duplicateCount = 0;
-
-  for (const source of sourceRows) {
-    const email = normalizeEmail(getCsvField(
-      source,
-      "final_email",
-      "email",
-      "e-mail",
-      "email address",
-      "e-mail-adresse"
-    ));
-    const websiteMeta = normalizeK1ImportWebsite(
-      getCsvField(source, "website", "company website", "company website full", "webseite", "url"),
-      getCsvField(source, "domain", "company domain", "domäne"),
-      email
-    );
-    const explicitCompany = getCsvField(
-      source,
-      "lead_name",
-      "company_name",
-      "company name",
-      "company",
-      "unternehmen",
-      "firma",
-      "name"
-    );
-    const leadName = explicitCompany || companyNameFromHost(websiteMeta.website_host);
-    const fullAddress = getCsvField(
-      source,
-      "fulladdress",
-      "full address",
-      "company address",
-      "adresse",
-      "address"
-    );
-    const parsedAddress = parseK1ImportAddress(fullAddress);
-    const city = firstNonEmpty(
-      getCsvField(source, "city", "company city", "ort"),
-      parsedAddress.city
-    );
-    const postalCode = firstNonEmpty(
-      getCsvField(source, "postal_code", "postal code", "zip", "plz"),
-      parsedAddress.postal_code
-    );
-    const street = firstNonEmpty(
-      getCsvField(source, "street", "company street", "straße", "strasse"),
-      parsedAddress.street
-    );
-
-    if (!leadName || (!email && !websiteMeta.website_host && !fullAddress && !city)) {
-      invalidCount++;
-      continue;
-    }
-
-    const firstName = getCsvField(source, "first_name", "first name", "firstname", "vorname");
-    const lastName = getCsvField(source, "last_name", "last name", "lastname", "nachname");
-    const contactPerson = firstNonEmpty(
-      getCsvField(source, "contact_person", "contact person", "full name", "ansprechpartner"),
-      [firstName, lastName].filter(Boolean).join(" ")
-    );
-    const industry = getCsvField(source, "industry", "branche");
-    const region = getCsvField(source, "region", "state_region", "state", "company state", "bundesland");
-    const phone = getCsvField(source, "phone", "company phone number", "telephone", "telefon");
-    const sourceId = firstNonEmpty(email, websiteMeta.website_host, `${leadName}|${postalCode}|${city}`);
-    const dedupeKey = email
-      ? `email:${email}`
-      : websiteMeta.website_host
-        ? `domain:${websiteMeta.website_host}`
-        : `company:${normalizeCsvFieldName(sourceId)}`;
-
-    if (normalizedByKey.has(dedupeKey)) {
-      duplicateCount++;
-      continue;
-    }
-
-    const notes = [
-      "CSV Import Company 1",
-      `Lead-Liste: ${importListName}`,
-      fullAddress ? `Adresse: ${fullAddress}` : "",
-      !email ? "E-Mail wird in der Analyse/Anreicherung ergänzt." : ""
-    ].filter(Boolean).join("\n");
-
-    normalizedByKey.set(dedupeKey, {
-      lead_name: leadName,
-      website: websiteMeta.website,
-      website_host: websiteMeta.website_host,
-      email: email || null,
-      final_email: email || null,
-      final_email_type: email ? "csv_import" : null,
-      phone: phone || null,
-      contact_person: contactPerson || null,
-      inhaber_vorname: firstName || null,
-      inhaber_nachname: lastName || null,
-      industry: industry || null,
-      city: city || null,
-      region: region || null,
-      street: street || null,
-      postal_code: postalCode || null,
-      status: "hubspot_imported",
-      source_pipeline: importListKey,
-      notes,
-      audit_summary: [
-        "CSV-Datensatz importiert",
-        websiteMeta.website_host ? `Domain: ${websiteMeta.website_host}` : "",
-        city ? `Ort: ${city}` : "",
-        email ? "E-Mail vorhanden" : "E-Mail noch offen"
-      ].filter(Boolean).join(" | ")
-    });
-  }
-
-  return {
-    rows: [...normalizedByKey.values()],
-    invalid_count: invalidCount,
-    duplicate_count: duplicateCount
-  };
-}
-
-async function importK1ContactsDirect(normalizedRows) {
-  const rowsJson = JSON.stringify(normalizedRows);
-  const result = await pool.query(
-    `WITH incoming AS (
-       SELECT *
-       FROM jsonb_to_recordset($2::jsonb) AS x(
-         lead_name text,
-         website text,
-         website_host text,
-         email text,
-         final_email text,
-         final_email_type text,
-         phone text,
-         contact_person text,
-         inhaber_vorname text,
-         inhaber_nachname text,
-         industry text,
-         city text,
-         region text,
-         street text,
-         postal_code text,
-         status text,
-         source_pipeline text,
-         notes text,
-         audit_summary text
-       )
-     ),
-     updated AS (
-       UPDATE leads l
-       SET
-         lead_name = COALESCE(NULLIF(d.lead_name, ''), l.lead_name),
-         website = COALESCE(NULLIF(d.website, ''), l.website),
-         email = COALESCE(NULLIF(d.email, ''), l.email),
-         final_email = COALESCE(NULLIF(d.final_email, ''), l.final_email),
-         final_email_type = COALESCE(NULLIF(d.final_email_type, ''), l.final_email_type),
-         phone = COALESCE(NULLIF(d.phone, ''), l.phone),
-         contact_person = COALESCE(NULLIF(d.contact_person, ''), l.contact_person),
-         inhaber_vorname = COALESCE(NULLIF(d.inhaber_vorname, ''), l.inhaber_vorname),
-         inhaber_nachname = COALESCE(NULLIF(d.inhaber_nachname, ''), l.inhaber_nachname),
-         industry = COALESCE(NULLIF(d.industry, ''), l.industry),
-         city = COALESCE(NULLIF(d.city, ''), l.city),
-         region = COALESCE(NULLIF(d.region, ''), l.region),
-         street = COALESCE(NULLIF(d.street, ''), l.street),
-         postal_code = COALESCE(NULLIF(d.postal_code, ''), l.postal_code),
-         source_pipeline = COALESCE(NULLIF(d.source_pipeline, ''), l.source_pipeline),
-         notes = CASE
-           WHEN NULLIF(d.notes, '') IS NULL OR POSITION(d.notes IN COALESCE(l.notes, '')) > 0 THEN l.notes
-           ELSE CONCAT_WS(E'\n', NULLIF(l.notes, ''), d.notes)
-         END,
-         audit_summary = COALESCE(NULLIF(d.audit_summary, ''), l.audit_summary),
-         updated_at = NOW()
-       FROM incoming d
-       WHERE l.company_id = $1
-         AND (
-           (
-             NULLIF(d.email, '') IS NOT NULL
-             AND lower(COALESCE(l.final_email, l.email, '')) = lower(d.email)
-           )
-           OR (
-             NULLIF(d.email, '') IS NULL
-             AND NULLIF(d.website_host, '') IS NOT NULL
-             AND lower(
-               regexp_replace(
-                 regexp_replace(COALESCE(l.website, ''), '^https?://(www\\.)?', '', 'i'),
-                 '/.*$',
-                 ''
-               )
-             ) = lower(d.website_host)
-           )
-           OR (
-             NULLIF(d.email, '') IS NULL
-             AND NULLIF(d.website_host, '') IS NULL
-             AND lower(trim(COALESCE(l.lead_name, ''))) = lower(trim(d.lead_name))
-             AND lower(trim(COALESCE(l.city, ''))) = lower(trim(COALESCE(d.city, '')))
-           )
-         )
-       RETURNING l.id
-     ),
-     inserted AS (
-       INSERT INTO leads (
-         company_id, lead_name, website, email, final_email, final_email_type,
-         phone, contact_person, inhaber_vorname, inhaber_nachname,
-         industry, city, region, street, postal_code, status, source_pipeline,
-         notes, audit_summary, created_at, updated_at
-       )
-       SELECT
-         $1, d.lead_name, d.website, d.email, d.final_email, d.final_email_type,
-         d.phone, d.contact_person, d.inhaber_vorname, d.inhaber_nachname,
-         d.industry, d.city, d.region, d.street, d.postal_code, d.status, d.source_pipeline,
-         d.notes, d.audit_summary, NOW(), NOW()
-       FROM incoming d
-       WHERE NOT EXISTS (
-         SELECT 1
-         FROM leads l
-         WHERE l.company_id = $1
-           AND (
-             (
-               NULLIF(d.email, '') IS NOT NULL
-               AND lower(COALESCE(l.final_email, l.email, '')) = lower(d.email)
-             )
-             OR (
-               NULLIF(d.email, '') IS NULL
-               AND NULLIF(d.website_host, '') IS NOT NULL
-               AND lower(
-                 regexp_replace(
-                   regexp_replace(COALESCE(l.website, ''), '^https?://(www\\.)?', '', 'i'),
-                   '/.*$',
-                   ''
-                 )
-               ) = lower(d.website_host)
-             )
-             OR (
-               NULLIF(d.email, '') IS NULL
-               AND NULLIF(d.website_host, '') IS NULL
-               AND lower(trim(COALESCE(l.lead_name, ''))) = lower(trim(d.lead_name))
-               AND lower(trim(COALESCE(l.city, ''))) = lower(trim(COALESCE(d.city, '')))
-             )
-           )
-       )
-       ON CONFLICT DO NOTHING
-       RETURNING id
-     )
-     SELECT
-       (SELECT COUNT(*)::int FROM inserted) AS inserted,
-       (SELECT COUNT(*)::int FROM updated) AS updated`,
-    [COMPANY_IDS.KOPIETZ_KI, rowsJson]
-  );
-
-  return result.rows[0] || { inserted: 0, updated: 0 };
 }
 
 function buildInstantlyLeadPayload(lead, overrides = {}) {
@@ -702,98 +281,6 @@ const ARCHIVED_LEAD_STATUSES = Object.freeze([
   "done",
   "closed",
   "outreach_completed"
-]);
-
-const RC360_DIALFIRE_PIPELINE_STATUSES = Object.freeze([
-  "analyzed",
-  "email_sent",
-  "email_opened",
-  "bounced",
-  "video_opened",
-  "meeting",
-  "won",
-  "existing_customer",
-  "no_interest",
-  "lost"
-]);
-
-const RC360_DIALFIRE_PIPELINE_LABELS = Object.freeze({
-  analyzed: "Analysiert",
-  email_sent: "Mail gesendet",
-  email_opened: "Mail geöffnet",
-  bounced: "Bounce",
-  video_opened: "Video geöffnet",
-  meeting: "Termin",
-  won: "Gewonnen",
-  existing_customer: "Bereits Kunde",
-  no_interest: "Kein Interesse",
-  lost: "Verloren"
-});
-
-function getRC360DialfirePipelineStatus(lead) {
-  const status = cleanString(lead?.status).toLowerCase();
-  const crmStatus = cleanString(lead?.crm_status).toLowerCase();
-  const outreachStatus = cleanString(lead?.outreach_status).toLowerCase();
-
-  if (RC360_DIALFIRE_PIPELINE_STATUSES.includes(crmStatus)) return crmStatus;
-  if ([crmStatus, status].some(value => ["lost", "disqualified"].includes(value))) return "lost";
-  if ([crmStatus, status].some(value => ["existing_customer", "customer"].includes(value))) return "existing_customer";
-  if ([crmStatus, status].includes("won")) return "won";
-  if ([crmStatus, status].includes("meeting")) return "meeting";
-  if (status === "bounced" || outreachStatus === "bounced") return "bounced";
-
-  const videoWasOpened =
-    status === "video_opened" ||
-    lead?.pitchlane_video_opened === true ||
-    Number(lead?.pitchlane_video_view_count || 0) > 0 ||
-    Boolean(lead?.pitchlane_first_opened_at);
-  if (videoWasOpened) return "video_opened";
-
-  if (
-    ["email_opened", "email_clicked", "replied"].includes(status) ||
-    ["email_opened", "email_clicked", "replied"].includes(outreachStatus)
-  ) return "email_opened";
-
-  if (
-    ["email_sent", "sent", "active", "outreach_active"].includes(status) ||
-    ["email_sent", "sent", "active"].includes(outreachStatus) ||
-    Boolean(lead?.outreach_sent_at)
-  ) return "email_sent";
-
-  return "analyzed";
-}
-
-function normalizeRC360DialfirePhone(value) {
-  const original = cleanString(value).replace(/^tel:/i, "").split(/(?:ext\.?|durchwahl|#)/i)[0];
-  if (!original) return "";
-
-  let phone = original.replace(/[^\d+]/g, "");
-  if (phone.startsWith("00")) phone = `+${phone.slice(2)}`;
-  else if (phone.startsWith("0")) phone = `+49${phone.slice(1)}`;
-  else if (/^49\d+$/.test(phone)) phone = `+${phone}`;
-  else if (/^\d+$/.test(phone)) phone = `+49${phone}`;
-
-  return /^\+[1-9]\d{6,14}$/.test(phone) ? phone : "";
-}
-
-function rc360CsvCell(value, { allowLeadingPlus = false } = {}) {
-  let text = value == null ? "" : String(value);
-  if (!allowLeadingPlus && /^[=+\-@\t\r]/.test(text)) text = `'${text}`;
-  return `"${text.replace(/"/g, '""')}"`;
-}
-
-function rc360IsoDate(value) {
-  if (!value) return "";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "" : date.toISOString();
-}
-
-const K1_SCAN_TARGET_GROUPS = Object.freeze([
-  "Social Media Agenturen",
-  "Webdesign Agenturen",
-  "Personaldienstleister",
-  "SEO Agenturen",
-  "Recruiting-Agenturen"
 ]);
 
 function getArchiveMode(value) {
@@ -1170,15 +657,6 @@ app.post("/scans", checkJwt, async (req, res) => {
       });
     }
 
-    if (
-      Number(companyId) === COMPANY_IDS.KOPIETZ_KI &&
-      !K1_SCAN_TARGET_GROUPS.includes(String(industry).trim())
-    ) {
-      return res.status(400).json({
-        error: "Ungültige Zielgruppe für Company 1."
-      });
-    }
-
     scanStage = "credit_check";
     const creditCheck = await pool.query(
       "SELECT credits_total, credits_used, (credits_total - credits_used) AS credits_remaining FROM companies WHERE id = $1",
@@ -1245,11 +723,10 @@ app.post("/scans", checkJwt, async (req, res) => {
     createdScanId = newScan.id;
 
     let webhookResult = { sent: false };
-    const isK1Scan = Number(companyId) === COMPANY_IDS.KOPIETZ_KI;
     const isVFScan = Number(companyId) === COMPANY_IDS.VIRALITYFILMS;
     const isRC360Scan = Number(companyId) === COMPANY_IDS.RC360;
 
-    if (isK1Scan || isVFScan || isRC360Scan) {
+    if (isVFScan || isRC360Scan) {
       const minEmployees = isVFScan
         ? parsePositiveInt(req.body.min_employees, 51, 100000)
         : parsePositiveInt(req.body.min_employees, 1, 100000);
@@ -1258,15 +735,9 @@ app.post("/scans", checkJwt, async (req, res) => {
         : parsePositiveInt(req.body.max_employees, 100000, 100000);
       const cityOverride = String(req.body.city || "").trim();
       const source = String(req.body.source || (isVFScan ? "apollo_outscraper" : "implisense_serper")).trim();
-      const canonicalScanPath = isK1Scan
-        ? "k1-dashboard-scan"
-        : (isVFScan ? "vf-maps-scraper" : "rc360-dashboard-scan");
-      const canonicalScanUrl = `${N8N_BASE}/${canonicalScanPath}`;
-      const configuredScanUrl = isK1Scan
-        ? N8N_K1_WF00_SCAN_WEBHOOK_URL
-        : (isVFScan ? process.env.N8N_VF_SCAN_WEBHOOK_URL : N8N_RC360_SCAN_WEBHOOK_URL);
+      const canonicalScanUrl = `${N8N_BASE}/${isVFScan ? "vf-maps-scraper" : "rc360-dashboard-scan"}`;
       const scanUrls = [...new Set([
-        configuredScanUrl,
+        isVFScan ? process.env.N8N_VF_SCAN_WEBHOOK_URL : N8N_RC360_SCAN_WEBHOOK_URL,
         canonicalScanUrl
       ].filter(Boolean))];
 
@@ -1282,7 +753,7 @@ app.post("/scans", checkJwt, async (req, res) => {
 
       const payload = {
         scan_id: newScan.id,
-        company_id: Number(companyId),
+        company_id: isVFScan ? COMPANY_IDS.VIRALITYFILMS : COMPANY_IDS.RC360,
         industry: newScan.industry,
         region: newScan.region,
         city: cityOverride || null,
@@ -1292,9 +763,7 @@ app.post("/scans", checkJwt, async (req, res) => {
         source
       };
 
-      scanStage = isK1Scan
-        ? "start_company1_wf00"
-        : (isVFScan ? "start_company3_workflow" : "start_company6_workflow");
+      scanStage = isVFScan ? "start_company3_workflow" : "start_company6_workflow";
       const workflowAttempts = [];
 
       for (const scanUrl of scanUrls) {
@@ -1319,7 +788,7 @@ app.post("/scans", checkJwt, async (req, res) => {
             webhookResult = {
               sent: true,
               status: webhookResponse.status,
-              mode: canonicalScanPath,
+              mode: isVFScan ? "vf-maps-scraper" : "rc360-dashboard-scan",
               url: scanUrl
             };
             break;
@@ -1339,11 +808,9 @@ app.post("/scans", checkJwt, async (req, res) => {
         ).catch(() => {});
 
         return res.status(502).json({
-          error: isK1Scan
-            ? "Company-1-WF00 konnte nicht gestartet werden."
-            : (isVFScan
-                ? "Company-3-Workflow konnte nicht gestartet werden."
-                : "Company-6-Workflow konnte nicht gestartet werden."),
+          error: isVFScan
+            ? "Company-3-Workflow konnte nicht gestartet werden."
+            : "Company-6-Workflow konnte nicht gestartet werden.",
           stage: scanStage,
           attempts: workflowAttempts
         });
@@ -1404,143 +871,43 @@ app.post("/scan/start", checkJwt, async (req, res) => {
 });
 
 app.post("/contacts/import", checkJwt, async (req, res) => {
-  let importStage = "validate_request";
   try {
     const companyId = getCompanyId(req);
     if (Number(companyId) !== COMPANY_IDS.KOPIETZ_KI) {
       return res.status(403).json({ success: false, message: "CSV-Import ist nur für Company 1 aktiviert." });
     }
-
     const csv = typeof req.body?.csv === "string" ? req.body.csv : "";
-    const suppliedRows = Array.isArray(req.body?.rows) ? req.body.rows : null;
+    const rows = Array.isArray(req.body?.rows) ? req.body.rows : null;
     const importListName = String(req.body?.list_name || req.body?.import_list_name || req.body?.filename || "HubSpot CSV Import").trim();
-    const importListKey = `k1_import_${slugifyK1ImportList(importListName)}`;
-    if (!csv && !suppliedRows) {
+    const importListKey = `k1_import_${importListName.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 54) || "hubspot_csv"}`;
+    if (!csv && !rows) {
       return res.status(400).json({ success: false, message: "CSV-Text oder rows-Array fehlt." });
     }
-
-    importStage = "parse_csv";
-    const parsed = suppliedRows
-      ? { delimiter: "rows", headers: Object.keys(suppliedRows[0] || {}), rows: suppliedRows }
-      : parseCsvText(csv);
-
-    if (!parsed.rows.length) {
-      return res.status(400).json({
-        success: false,
-        message: "Die CSV enthält keine importierbaren Datenzeilen.",
-        detected_delimiter: parsed.delimiter,
-        detected_headers: parsed.headers
-      });
-    }
-
-    if (parsed.rows.length > 10000) {
-      return res.status(413).json({
-        success: false,
-        message: "Maximal 10.000 Datensätze pro Import. Bitte die CSV aufteilen."
-      });
-    }
-
-    importStage = "normalize_rows";
-    const normalized = normalizeK1ImportRows(parsed.rows, importListName, importListKey);
-    if (!normalized.rows.length) {
-      return res.status(400).json({
-        success: false,
-        message: "Keine gültigen Unternehmen oder Kontakte gefunden. Benötigt werden mindestens Firmenname plus Website/Domain oder eine gültige E-Mail.",
-        detected_delimiter: parsed.delimiter,
-        detected_headers: parsed.headers,
-        received_count: parsed.rows.length,
-        invalid_count: normalized.invalid_count
-      });
-    }
-
-    importStage = "direct_database_import";
-    try {
-      const imported = await importK1ContactsDirect(normalized.rows);
-      return res.json({
-        success: true,
-        import_mode: "server_direct",
+    const webhookRes = await safeFetch(N8N_K1_WF01_IMPORT_WEBHOOK_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-internal-token": N8N_INTERNAL_TOKEN
+      },
+      body: JSON.stringify({
+        company_id: COMPANY_IDS.KOPIETZ_KI,
         filename: req.body?.filename || null,
         list_name: importListName,
         list_key: importListKey,
-        delimiter: parsed.delimiter,
-        received_count: parsed.rows.length,
-        valid_contacts: normalized.rows.length,
-        inserted: Number(imported.inserted || 0),
-        updated: Number(imported.updated || 0),
-        skipped_count: normalized.invalid_count + normalized.duplicate_count,
-        invalid_count: normalized.invalid_count,
-        duplicate_count: normalized.duplicate_count
-      });
-    } catch (directError) {
-      console.error("[contacts/import direct]", {
-        message: directError.message,
-        code: directError.code,
-        filename: req.body?.filename || null
-      });
-
-      importStage = "n8n_fallback";
-      const webhookUrls = [...new Set([
-        N8N_K1_WF01_IMPORT_WEBHOOK_URL,
-        `${N8N_BASE}/k1-hubspot-contacts-import`
-      ].filter(Boolean))];
-      const webhookAttempts = [];
-
-      for (const webhookUrl of webhookUrls) {
-        try {
-          const webhookRes = await safeFetch(webhookUrl, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "x-internal-token": N8N_INTERNAL_TOKEN
-            },
-            body: JSON.stringify({
-              company_id: COMPANY_IDS.KOPIETZ_KI,
-              filename: req.body?.filename || null,
-              list_name: importListName,
-              list_key: importListKey,
-              csv,
-              rows: suppliedRows
-            })
-          });
-          const text = await webhookRes.text();
-          let payload = null;
-          try { payload = text ? JSON.parse(text) : {}; } catch (_) { payload = { raw: text }; }
-
-          if (webhookRes.ok) {
-            return res.json({
-              success: true,
-              import_mode: "n8n_fallback",
-              delimiter: parsed.delimiter,
-              received_count: parsed.rows.length,
-              skipped_count: normalized.invalid_count + normalized.duplicate_count,
-              ...(payload || {})
-            });
-          }
-
-          webhookAttempts.push({ url: webhookUrl, status: webhookRes.status, response: payload });
-        } catch (webhookError) {
-          webhookAttempts.push({ url: webhookUrl, error: webhookError.message });
-        }
-      }
-
-      return res.status(502).json({
-        success: false,
-        message: `CSV-Import fehlgeschlagen: ${directError.message}`,
-        stage: importStage,
-        direct_error: {
-          message: directError.message,
-          code: directError.code || null
-        },
-        webhook_attempts: webhookAttempts
-      });
-    }
-  } catch (error) {
-    console.error("[contacts/import]", { stage: importStage, message: error.message, stack: error.stack });
-    return res.status(500).json({
-      success: false,
-      message: `CSV-Import fehlgeschlagen: ${error.message}`,
-      stage: importStage
+        csv,
+        rows
+      })
     });
+    const text = await webhookRes.text();
+    let payload = null;
+    try { payload = text ? JSON.parse(text) : {}; } catch (_) { payload = { raw: text }; }
+    if (!webhookRes.ok) {
+      return res.status(500).json({ success: false, message: "WF01 Import konnte nicht gestartet werden.", details: payload });
+    }
+    return res.json({ success: true, ...(payload || {}) });
+  } catch (error) {
+    console.error("[contacts/import]", error);
+    return res.status(500).json({ success: false, message: error.message });
   }
 });
 
@@ -1772,11 +1139,68 @@ app.post("/analysis/start-selected", checkJwt, async (req, res) => {
   }
 });
 
+// Ausschließlich Company 2: bis zu 700 aktive Leads in einer DB-Operation
+// archivieren. Die company_id kommt nur aus dem verifizierten JWT-Kontext.
+app.post("/leads/archive-selected", checkJwt, async (req, res) => {
+  try {
+    const companyId = getCompanyId(req);
+    if (Number(companyId) !== COMPANY_IDS.BRAND4SOCIAL) {
+      return res.status(403).json({
+        success: false,
+        message: "Sammelarchivierung ist ausschließlich für Company 2 aktiviert."
+      });
+    }
+
+    const leadIds = [...new Set(
+      (Array.isArray(req.body?.lead_ids) ? req.body.lead_ids : [])
+        .map(Number)
+        .filter(id => Number.isInteger(id) && id > 0)
+    )];
+
+    if (leadIds.length === 0) {
+      return res.status(400).json({ success: false, message: "Keine gültigen Lead-IDs übergeben." });
+    }
+    if (leadIds.length > 700) {
+      return res.status(400).json({
+        success: false,
+        message: "Für Company 2 können maximal 700 Leads gleichzeitig archiviert werden."
+      });
+    }
+
+    const result = await pool.query(
+      `UPDATE leads
+       SET status = 'archived',
+           updated_at = NOW()
+       WHERE company_id = $1
+         AND id = ANY($2::int[])
+         AND NOT (
+           COALESCE(status, '') = ANY($3::text[])
+           OR COALESCE(crm_status, '') = ANY($3::text[])
+         )
+       RETURNING id`,
+      [COMPANY_IDS.BRAND4SOCIAL, leadIds, ARCHIVED_LEAD_STATUSES]
+    );
+
+    return res.json({
+      success: true,
+      requested_count: leadIds.length,
+      archived_count: result.rows.length,
+      lead_ids: result.rows.map(row => Number(row.id))
+    });
+  } catch (error) {
+    console.error("[leads/archive-selected]", error);
+    return res.status(500).json({ success: false, message: "Sammelarchivierung fehlgeschlagen.", error: error.message });
+  }
+});
+
 app.get("/leads", checkJwt, async (req, res) => {
   try {
     const companyId = getCompanyId(req);
-    const maxLeadLimit = Number(companyId) === COMPANY_IDS.KOPIETZ_KI ? 8000 : 1000;
-    const limit = parsePositiveInt(req.query.limit, 500, maxLeadLimit);
+    const isKopietzCompany = Number(companyId) === COMPANY_IDS.KOPIETZ_KI;
+    const isBrand4SocialCompany = Number(companyId) === COMPANY_IDS.BRAND4SOCIAL;
+    const defaultLeadLimit = isKopietzCompany ? 8000 : isBrand4SocialCompany ? 700 : 500;
+    const maxLeadLimit = isKopietzCompany ? 8000 : isBrand4SocialCompany ? 700 : 1000;
+    const limit = parsePositiveInt(req.query.limit, defaultLeadLimit, maxLeadLimit);
     const page = parsePositiveInt(req.query.page, 1);
     const offset = (page - 1) * limit;
     const scan_id = req.query.scan_id;
@@ -1805,9 +1229,6 @@ app.get("/leads", checkJwt, async (req, res) => {
     }
 
     const whereStr = where.length ? `WHERE ${where.join(" AND ")}` : "";
-    const leadOrderBy = Number(companyId) === COMPANY_IDS.KOPIETZ_KI
-      ? "created_at DESC NULLS LAST, id DESC"
-      : "opportunity_score DESC NULLS LAST, id DESC";
 
     const result = await pool.query(
       `SELECT
@@ -1850,7 +1271,7 @@ app.get("/leads", checkJwt, async (req, res) => {
         created_at, updated_at
        FROM leads
        ${whereStr}
-       ORDER BY ${leadOrderBy}
+       ORDER BY opportunity_score DESC NULLS LAST, id DESC
        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
       [...params, limit, offset]
     );
@@ -1859,207 +1280,6 @@ app.get("/leads", checkJwt, async (req, res) => {
   } catch (error) {
     console.error("Leads error:", error);
     res.status(500).json({ error: error.message });
-  }
-});
-
-// Dialfire-CSV-Export ist bewusst ausschließlich für RC360 / company_id 6 verfügbar.
-// Die Company wird aus dem verifizierten Auth0-Token gelesen; ein Query-Parameter kann
-// weder eine andere Company freischalten noch Daten eines anderen Mandanten exportieren.
-app.get("/leads/export/dialfire.csv", checkJwt, async (req, res) => {
-  const companyId = parseInt(req.auth?.payload?.[`${NAMESPACE}/company_id`], 10);
-  if (Number(companyId) !== COMPANY_IDS.RC360) {
-    return res.status(403).json({
-      success: false,
-      message: "Der Dialfire-CSV-Export ist ausschließlich für RC360 verfügbar."
-    });
-  }
-
-  const requestedStatuses = cleanString(req.query.pipeline_status)
-    .toLowerCase()
-    .split(",")
-    .map(value => value.trim())
-    .filter(value => value && value !== "all");
-  const uniqueStatuses = [...new Set(requestedStatuses)];
-  const onlyDialable = !["false", "0", "no"].includes(
-    cleanString(req.query.only_dialable).toLowerCase()
-  );
-  const invalidStatuses = uniqueStatuses.filter(
-    value => !RC360_DIALFIRE_PIPELINE_STATUSES.includes(value)
-  );
-
-  if (invalidStatuses.length) {
-    return res.status(400).json({
-      success: false,
-      message: `Unbekannter Pipeline-Status: ${invalidStatuses.join(", ")}`,
-      allowed_statuses: RC360_DIALFIRE_PIPELINE_STATUSES
-    });
-  }
-
-  try {
-    const result = await pool.query(
-      `SELECT
-         id, lead_name, industry, region, website, opportunity_score, priority,
-         sales_hook, final_sales_hook, marketing_analysis, notes, call_notes,
-         status, crm_status, outreach_status, outreach_sent_at, outreach_completed_at,
-         email, final_email, findymail_email, phone, contact_person, managing_director,
-         inhaber_vorname, inhaber_nachname, street, postal_code, city,
-         pitchlane_video_url, video_url, pitchlane_video_opened,
-         pitchlane_video_view_count, pitchlane_video_start_count, pitchlane_video_finish_count,
-         pitchlane_first_opened_at, pitchlane_last_opened_at,
-         pitchlane_first_started_at, pitchlane_last_started_at,
-         pitchlane_first_finished_at, pitchlane_last_finished_at,
-         pitchlane_hot_lead, pitchlane_engagement_status,
-         created_at, updated_at
-       FROM leads
-       WHERE company_id = $1
-         AND NOT (
-           COALESCE(status, '') = ANY($2::text[])
-           OR COALESCE(crm_status, '') = ANY($2::text[])
-         )
-       ORDER BY opportunity_score DESC NULLS LAST, id DESC`,
-      [COMPANY_IDS.RC360, ARCHIVED_LEAD_STATUSES]
-    );
-
-    const statusRows = result.rows
-      .map(lead => ({ ...lead, pipeline_status: getRC360DialfirePipelineStatus(lead) }))
-      .filter(lead => !uniqueStatuses.length || uniqueStatuses.includes(lead.pipeline_status));
-    const exportRows = statusRows
-      .map(lead => ({ ...lead, normalized_phone: normalizeRC360DialfirePhone(lead.phone) }))
-      .filter(lead => !onlyDialable || lead.normalized_phone);
-    const skippedInvalidPhones = statusRows.length - exportRows.length;
-
-    const header = [
-      "$ref",
-      "$phone",
-      "phone_original",
-      "company_name",
-      "contact_person",
-      "first_name",
-      "last_name",
-      "email",
-      "website",
-      "industry",
-      "street",
-      "postal_code",
-      "city",
-      "region",
-      "pipeline_status",
-      "pipeline_status_label",
-      "email_sent",
-      "email_sent_at",
-      "email_opened",
-      "video_opened",
-      "video_view_count",
-      "video_started",
-      "video_start_count",
-      "video_finished",
-      "video_finish_count",
-      "video_first_opened_at",
-      "video_last_opened_at",
-      "video_url",
-      "hot_lead",
-      "engagement_status",
-      "opportunity_score",
-      "priority",
-      "sales_hook",
-      "marketing_analysis",
-      "crm_notes",
-      "rc360_lead_id",
-      "exported_at"
-    ];
-
-    const exportedAt = new Date().toISOString();
-    const csvLines = [header.map(value => rc360CsvCell(value)).join(";")];
-
-    for (const lead of exportRows) {
-      const statusValues = [lead.status, lead.crm_status, lead.outreach_status]
-        .map(value => cleanString(value).toLowerCase());
-      const emailSent = Boolean(
-        lead.outreach_sent_at ||
-        statusValues.some(value => ["email_sent", "sent", "active", "outreach_active", "email_opened", "email_clicked", "replied"].includes(value))
-      );
-      const emailOpened = statusValues.some(
-        value => ["email_opened", "email_clicked", "replied"].includes(value)
-      );
-      const videoOpened = Boolean(
-        lead.pitchlane_video_opened === true ||
-        Number(lead.pitchlane_video_view_count || 0) > 0 ||
-        lead.pitchlane_first_opened_at
-      );
-      const firstName = firstNonEmpty(
-        lead.inhaber_vorname,
-        splitPersonName(firstNonEmpty(lead.contact_person, lead.managing_director)).firstName
-      );
-      const lastName = firstNonEmpty(
-        lead.inhaber_nachname,
-        splitPersonName(firstNonEmpty(lead.contact_person, lead.managing_director)).lastName
-      );
-
-      const values = [
-        `rc360:lead:${lead.id}`,
-        lead.normalized_phone,
-        cleanString(lead.phone),
-        cleanString(lead.lead_name),
-        firstNonEmpty(lead.contact_person, lead.managing_director, [firstName, lastName].filter(Boolean).join(" ")),
-        firstName,
-        lastName,
-        firstNonEmpty(lead.email, lead.final_email, lead.findymail_email),
-        cleanString(lead.website),
-        cleanString(lead.industry),
-        cleanString(lead.street),
-        cleanString(lead.postal_code),
-        cleanString(lead.city),
-        cleanString(lead.region),
-        lead.pipeline_status,
-        RC360_DIALFIRE_PIPELINE_LABELS[lead.pipeline_status] || lead.pipeline_status,
-        emailSent ? "true" : "false",
-        rc360IsoDate(lead.outreach_sent_at),
-        emailOpened ? "true" : "false",
-        videoOpened ? "true" : "false",
-        Number(lead.pitchlane_video_view_count || 0),
-        Number(lead.pitchlane_video_start_count || 0) > 0 ? "true" : "false",
-        Number(lead.pitchlane_video_start_count || 0),
-        Number(lead.pitchlane_video_finish_count || 0) > 0 ? "true" : "false",
-        Number(lead.pitchlane_video_finish_count || 0),
-        rc360IsoDate(lead.pitchlane_first_opened_at),
-        rc360IsoDate(lead.pitchlane_last_opened_at),
-        firstNonEmpty(lead.pitchlane_video_url, lead.video_url),
-        lead.pitchlane_hot_lead === true ? "true" : "false",
-        cleanString(lead.pitchlane_engagement_status),
-        lead.opportunity_score ?? "",
-        cleanString(lead.priority),
-        firstNonEmpty(lead.final_sales_hook, lead.sales_hook),
-        cleanString(lead.marketing_analysis),
-        firstNonEmpty(lead.call_notes, lead.notes),
-        lead.id,
-        exportedAt
-      ];
-
-      csvLines.push(
-        values.map((value, index) => rc360CsvCell(value, { allowLeadingPlus: index === 1 })).join(";")
-      );
-    }
-
-    const statusSuffix = uniqueStatuses.length === 1 ? uniqueStatuses[0] : "pipeline";
-    const dateSuffix = exportedAt.slice(0, 10);
-    const fileName = `rc360-dialfire-${statusSuffix}-${dateSuffix}.csv`;
-    const csv = `\uFEFF${csvLines.join("\r\n")}\r\n`;
-
-    res.set({
-      "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": `attachment; filename="${fileName}"`,
-      "Cache-Control": "private, no-store, max-age=0",
-      "X-Exported-Rows": String(exportRows.length),
-      "X-Skipped-Invalid-Phones": String(skippedInvalidPhones),
-      "Access-Control-Expose-Headers": "Content-Disposition, X-Exported-Rows, X-Skipped-Invalid-Phones"
-    });
-    return res.status(200).send(csv);
-  } catch (error) {
-    console.error("[leads/export/dialfire.csv]", error);
-    return res.status(500).json({
-      success: false,
-      message: "Dialfire-CSV konnte nicht erstellt werden."
-    });
   }
 });
 

@@ -265,14 +265,16 @@ const COMPANY_IDS = Object.freeze({
   BRAND4SOCIAL: 2,
   VIRALITYFILMS: 3,
   COMPANY4_RECRUITING: 4,
-  RC360: 6
+  RC360: 6,
+  ISY_MARKETING: 7
 });
 
 const SALES_CRM_COMPANY_IDS = Object.freeze([
   COMPANY_IDS.KOPIETZ_KI,
   COMPANY_IDS.VIRALITYFILMS,
   COMPANY_IDS.COMPANY4_RECRUITING,
-  COMPANY_IDS.RC360
+  COMPANY_IDS.RC360,
+  COMPANY_IDS.ISY_MARKETING
 ]);
 
 const ARCHIVED_LEAD_STATUSES = Object.freeze([
@@ -359,6 +361,18 @@ function getSelectedAnalysisPolicy(companyId) {
         "enriched"
       ],
       webhookUrl: N8N_RC360_WF02_SELECTED_WEBHOOK_URL || `${N8N_BASE}/rc360-run-selected-outreach`
+    };
+  }
+
+  if (id === COMPANY_IDS.ISY_MARKETING) {
+    return {
+      key: "isy_marketing",
+      enabled: true,
+      maxLeads: 50,
+      webhookChunkSize: 50,
+      requiresCallApproval: false,
+      allowedStatuses: ["new", "no_email", "ready", "enriched", "contact_confirmed", "ready_for_analysis"],
+      webhookUrl: process.env.N8N_ISY_WF02_SELECTED_WEBHOOK_URL || `${N8N_BASE}/isy-run-selected-analysis`
     };
   }
 
@@ -725,8 +739,9 @@ app.post("/scans", checkJwt, async (req, res) => {
     let webhookResult = { sent: false };
     const isVFScan = Number(companyId) === COMPANY_IDS.VIRALITYFILMS;
     const isRC360Scan = Number(companyId) === COMPANY_IDS.RC360;
+    const isISYScan = Number(companyId) === COMPANY_IDS.ISY_MARKETING;
 
-    if (isVFScan || isRC360Scan) {
+    if (isVFScan || isRC360Scan || isISYScan) {
       const minEmployees = isVFScan
         ? parsePositiveInt(req.body.min_employees, 51, 100000)
         : parsePositiveInt(req.body.min_employees, 1, 100000);
@@ -735,9 +750,9 @@ app.post("/scans", checkJwt, async (req, res) => {
         : parsePositiveInt(req.body.max_employees, 100000, 100000);
       const cityOverride = String(req.body.city || "").trim();
       const source = String(req.body.source || (isVFScan ? "apollo_outscraper" : "implisense_serper")).trim();
-      const canonicalScanUrl = `${N8N_BASE}/${isVFScan ? "vf-maps-scraper" : "rc360-dashboard-scan"}`;
+      const canonicalScanUrl = `${N8N_BASE}/${isVFScan ? "vf-maps-scraper" : isISYScan ? "isy-dashboard-scan" : "rc360-dashboard-scan"}`;
       const scanUrls = [...new Set([
-        isVFScan ? process.env.N8N_VF_SCAN_WEBHOOK_URL : N8N_RC360_SCAN_WEBHOOK_URL,
+        isVFScan ? process.env.N8N_VF_SCAN_WEBHOOK_URL : isISYScan ? process.env.N8N_ISY_SCAN_WEBHOOK_URL : N8N_RC360_SCAN_WEBHOOK_URL,
         canonicalScanUrl
       ].filter(Boolean))];
 
@@ -751,9 +766,16 @@ app.post("/scans", checkJwt, async (req, res) => {
         });
       }
 
+      if (isISYScan) {
+        await pool.query(
+          "UPDATE scans SET city = $1, min_employees = $2, max_employees = $3 WHERE id = $4 AND company_id = $5",
+          [cityOverride || null, minEmployees, maxEmployees, newScan.id, companyId]
+        );
+      }
+
       const payload = {
         scan_id: newScan.id,
-        company_id: isVFScan ? COMPANY_IDS.VIRALITYFILMS : COMPANY_IDS.RC360,
+        company_id: companyId,
         industry: newScan.industry,
         region: newScan.region,
         city: cityOverride || null,
@@ -763,7 +785,7 @@ app.post("/scans", checkJwt, async (req, res) => {
         source
       };
 
-      scanStage = isVFScan ? "start_company3_workflow" : "start_company6_workflow";
+      scanStage = isVFScan ? "start_company3_workflow" : isISYScan ? "start_company7_workflow" : "start_company6_workflow";
       const workflowAttempts = [];
 
       for (const scanUrl of scanUrls) {
@@ -788,7 +810,7 @@ app.post("/scans", checkJwt, async (req, res) => {
             webhookResult = {
               sent: true,
               status: webhookResponse.status,
-              mode: isVFScan ? "vf-maps-scraper" : "rc360-dashboard-scan",
+              mode: isVFScan ? "vf-maps-scraper" : isISYScan ? "isy-dashboard-scan" : "rc360-dashboard-scan",
               url: scanUrl
             };
             break;
@@ -923,6 +945,7 @@ app.post("/analysis/start-selected", checkJwt, async (req, res) => {
     }
 
     const { lead_ids, requested_by, campaign_name, campaign_segment, campaign_offer } = req.body;
+    const analysisOnly = Number(companyId) === COMPANY_IDS.ISY_MARKETING && req.body.analysis_only === true;
 
     if (!Array.isArray(lead_ids) || lead_ids.length === 0) {
       return res.status(400).json({
@@ -958,6 +981,12 @@ app.post("/analysis/start-selected", checkJwt, async (req, res) => {
 
     const company = companyResult.rows[0];
     const policy = getSelectedAnalysisPolicy(companyId);
+    if (Number(companyId) === COMPANY_IDS.ISY_MARKETING && !analysisOnly && process.env.ISY_OUTREACH_ENABLED !== "true") {
+      return res.status(409).json({
+        success: false,
+        message: "Company-7-Outreach ist noch nicht konfiguriert. Bitte zunächst 'Nur Analyse testen' auswählen."
+      });
+    }
     if (!policy.enabled) {
       return res.status(403).json({
         success: false,
@@ -1075,17 +1104,21 @@ app.post("/analysis/start-selected", checkJwt, async (req, res) => {
       const k1CampaignOffer = Number(companyId) === COMPANY_IDS.KOPIETZ_KI
         ? String(campaign_offer || "").trim()
         : "";
-      requests.push({
-        company_id: companyId,
-        lead_ids: uniqueLeadIds,
-        requested_by: requestedByValue,
-        selection_batch_id: k1CampaignName
-          ? `k1_${Date.now()}_${k1CampaignName.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40)}`
-          : undefined,
-        campaign_name: k1CampaignName || undefined,
-        campaign_segment: k1CampaignSegment || undefined,
-        campaign_offer: k1CampaignOffer || undefined
-      });
+      for (const leadIds of chunkArray(uniqueLeadIds, chunkSize)) {
+        requests.push({
+          company_id: companyId,
+          lead_ids: leadIds,
+          requested_by: requestedByValue,
+          analysis_only: analysisOnly,
+          outreach_enabled: Number(companyId) === COMPANY_IDS.ISY_MARKETING && !analysisOnly && process.env.ISY_OUTREACH_ENABLED === "true",
+          selection_batch_id: k1CampaignName
+            ? `k1_${Date.now()}_${k1CampaignName.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40)}`
+            : undefined,
+          campaign_name: k1CampaignName || undefined,
+          campaign_segment: k1CampaignSegment || undefined,
+          campaign_offer: k1CampaignOffer || undefined
+        });
+      }
     }
 
     const startedRuns = [];
@@ -1126,7 +1159,8 @@ app.post("/analysis/start-selected", checkJwt, async (req, res) => {
       email_only_count: selectedSplit.emailOnlyLeadIds.length,
       credits_to_use: creditsToUse,
       runs_started: startedRuns,
-      analysis_profile: policy.key
+      analysis_profile: policy.key,
+      analysis_only: analysisOnly
     });
   } catch (error) {
     console.error("analysis/start-selected error:", error);

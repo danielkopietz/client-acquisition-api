@@ -1267,46 +1267,8 @@ app.get("/leads", checkJwt, async (req, res) => {
     const whereStr = where.length ? `WHERE ${where.join(" AND ")}` : "";
 
     const result = await pool.query(
-      `SELECT
-        id, company_id, scan_id, lead_name, lead_name AS company_name, industry, region, website,
-        instagram_status, ads_status, ads_found, ads_score, ads_count, ads_active_count,
-        website_score, opportunity_score, priority, sales_hook, final_sales_hook,
-        audit_summary, marketing_analysis, compliment,
-        weakness_tags, recommended_services, recommended_channel, score_breakdown,
-        channel, status, crm_status, source_pipeline, notes,
-        crm_owner AS owner, crm_next_step AS next_step, crm_follow_up AS follow_up,
-        call_approved, call_notes,
-        email, phone, contact_person, managing_director,
-        inhaber_vorname, inhaber_nachname,
-        findymail_email, findymail_status, findymail_error,
-        imprint_url, imprint_source_url, imprint_status, imprint_fetch_status,
-        gf_name, legal_form, street, postal_code, city,
-        vat_id, commercial_register, contact_confidence,
-        pagespeed_score, mobile_score, seo_score, website_quality, website_notes,
-        instagram_url, instagram_handle, instagram_found,
-        instagram_followers, instagram_last_post_days, instagram_posts_count,
-        instagram_score, instagram_activity_status, instagram_notes,
-        jobs_found, jobs_count, jobs_titles, jobs_score, jobs_status, jobs_notes,
-        video_status, video_url, thumbnail_url,
-        pitchlane_video_id, pitchlane_video_url, pitchlane_status,
-        pitchlane_video_opened, pitchlane_video_started, pitchlane_video_finished,
-        pitchlane_video_view_count, pitchlane_video_start_count, pitchlane_video_finish_count,
-        pitchlane_first_opened_at, pitchlane_last_opened_at,
-        pitchlane_first_started_at, pitchlane_last_started_at,
-        pitchlane_first_finished_at, pitchlane_last_finished_at,
-        pitchlane_hot_lead, pitchlane_engagement_status,
-        final_email, final_email_type,
-        analysis_requested_at, analysis_started_at, analysis_batch_id, analysis_requested_by,
-        instantly_lead_id, instantly_campaign_id,
-        outreach_status, outreach_sent_at, outreach_completed_at,
-        dialfire_contact_id, dialfire_campaign_id, dialfire_task_name,
-        dialfire_external_ref, dialfire_last_status, dialfire_status_detail,
-        dialfire_agent, dialfire_call_requested_at, dialfire_call_requested_by,
-        dialfire_last_called_at, dialfire_call_duration_seconds,
-        dialfire_recording_url, dialfire_synced_at, dialfire_last_error,
-        impressum_fetch_status,
-        created_at, updated_at
-       FROM leads
+      `SELECT l.*
+       FROM leads l
        ${whereStr}
        ORDER BY opportunity_score DESC NULLS LAST, id DESC
        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,

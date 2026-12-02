@@ -1304,7 +1304,7 @@ app.get("/leads", checkJwt, async (req, res) => {
         dialfire_agent, dialfire_call_requested_at, dialfire_call_requested_by,
         dialfire_last_called_at, dialfire_call_duration_seconds,
         dialfire_recording_url, dialfire_synced_at, dialfire_last_error,
-        impressum_fetch_status, impressum_extraction_status,
+        impressum_fetch_status,
         created_at, updated_at
        FROM leads
        ${whereStr}

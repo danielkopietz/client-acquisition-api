@@ -832,7 +832,9 @@ app.post("/scans", checkJwt, async (req, res) => {
         return res.status(502).json({
           error: isVFScan
             ? "Company-3-Workflow konnte nicht gestartet werden."
-            : "Company-6-Workflow konnte nicht gestartet werden.",
+            : isISYScan
+              ? "Company-7-WF01 konnte nicht gestartet werden."
+              : "Company-6-Workflow konnte nicht gestartet werden.",
           stage: scanStage,
           attempts: workflowAttempts
         });
@@ -1278,7 +1280,7 @@ app.get("/leads", checkJwt, async (req, res) => {
         inhaber_vorname, inhaber_nachname,
         findymail_email, findymail_status, findymail_error,
         imprint_url, imprint_source_url, imprint_status, imprint_fetch_status,
-        gf_name, imprint_email, legal_form, street, postal_code, city,
+        gf_name, legal_form, street, postal_code, city,
         vat_id, commercial_register, contact_confidence,
         pagespeed_score, mobile_score, seo_score, website_quality, website_notes,
         instagram_url, instagram_handle, instagram_found,

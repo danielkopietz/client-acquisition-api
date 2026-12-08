@@ -45,7 +45,7 @@ const INSTANTLY_K1_RESEND_SUBSEQUENCE_ID = process.env.INSTANTLY_K1_RESEND_SUBSE
 const INSTANTLY_RC360_CAMPAIGN_ID = process.env.INSTANTLY_RC360_CAMPAIGN_ID || "159d925c-44a0-48f9-a9df-cb7be8872bfd";
 const INSTANTLY_RC360_RESEND_SUBSEQUENCE_ID = process.env.INSTANTLY_RC360_RESEND_SUBSEQUENCE_ID || "f7cfcb85-e9fb-4e0b-9f77-2034fa0ce8a1";
 
-const AUTH0_DOMAIN = process.env.AUTH0_DOMAIN || "dev-ompvmvxk02ucpm3p.us.auth0.com";
+const AUTH0_DOMAIN = process.env.AUTH0_DOMAIN || "login.automatisierungen-ki.de";
 const AUTH0_AUDIENCE = process.env.AUTH0_AUDIENCE || "https://api.automatisierungen-ki.de";
 const NAMESPACE = "https://api.automatisierungen-ki.de";
 
@@ -897,6 +897,27 @@ app.post("/scan/start", checkJwt, async (req, res) => {
 app.post("/contacts/import", checkJwt, async (req, res) => {
   try {
     const companyId = getCompanyId(req);
+    if (Number(companyId) === COMPANY_IDS.ISY_MARKETING) {
+      const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+      const csv = typeof req.body?.csv === "string" ? req.body.csv : "";
+      const parsed = rows.length ? rows : csv.split(/\r?\n/).filter(Boolean).map(line => {
+        const values = line.split(",").map(value => value.trim().replace(/^"|"$/g, ""));
+        return { lead_name: values[0], website: values[1], status: values[2] };
+      });
+      const input = parsed.filter(row => String(row.lead_name || row.company_name || "").trim() && String(row.website || row.website_url || "").trim() && String(row.lead_name || "").toLowerCase() !== "lead_name");
+      if (!input.length) return res.status(400).json({ success: false, message: "Mindestens lead_name und website werden benötigt." });
+      let inserted = 0;
+      for (const row of input) {
+        const name = String(row.lead_name || row.company_name).trim();
+        const website = String(row.website || row.website_url).trim();
+        const result = await pool.query(`INSERT INTO leads (company_id, lead_name, website, status, source_pipeline, call_approved, created_at, updated_at)
+          SELECT $1,$2,$3,COALESCE(NULLIF($4,''),'ready_for_analysis'),'manual_csv',FALSE,NOW(),NOW()
+          WHERE NOT EXISTS (SELECT 1 FROM leads WHERE company_id=$1 AND lower(regexp_replace(website,'^https?://(www\\.)?','','i'))=lower(regexp_replace($3,'^https?://(www\\.)?','','i')))
+          RETURNING id`, [COMPANY_IDS.ISY_MARKETING, name, website, String(row.status || "ready_for_analysis")]);
+        if (result.rowCount) inserted += 1;
+      }
+      return res.json({ success: true, inserted, updated: 0, valid_contacts: input.length, analysis_started: false });
+    }
     if (Number(companyId) !== COMPANY_IDS.KOPIETZ_KI) {
       return res.status(403).json({ success: false, message: "CSV-Import ist nur für Company 1 aktiviert." });
     }

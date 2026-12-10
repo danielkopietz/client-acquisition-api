@@ -1709,7 +1709,7 @@ app.patch("/leads/:id", checkJwt, async (req, res) => {
       call_approved, call_notes,
       email, phone,
       contact_person, managing_director,
-      lead_name, crm_status,
+      lead_name, street, postal_code, city, industry, website, crm_status,
       owner, next_step, follow_up
     } = req.body;
     const isViralityFilmsCompany = Number(companyId) === COMPANY_IDS.VIRALITYFILMS;
@@ -1720,6 +1720,21 @@ app.patch("/leads/:id", checkJwt, async (req, res) => {
     const hasNextStep = Object.prototype.hasOwnProperty.call(req.body, "next_step");
     const hasFollowUp = Object.prototype.hasOwnProperty.call(req.body, "follow_up");
     const hasCrmStatus = Object.prototype.hasOwnProperty.call(req.body, "crm_status");
+    const hasStreet = Object.prototype.hasOwnProperty.call(req.body, "street");
+    const hasPostalCode = Object.prototype.hasOwnProperty.call(req.body, "postal_code");
+    const hasCity = Object.prototype.hasOwnProperty.call(req.body, "city");
+    const hasIndustry = Object.prototype.hasOwnProperty.call(req.body, "industry");
+    const hasWebsite = Object.prototype.hasOwnProperty.call(req.body, "website");
+    const cleanContactPerson = value => {
+      const text = String(value || "").trim();
+      if (!text || text.length < 3 || text.length > 100) return null;
+      if (/\b(system(?:en)?|inhalte|inhalt|keine angabe|unbekannt|firma|unternehmen|geschäftsführung|geschäftsführer|n\/a)\b/i.test(text)) return null;
+      const parts = text.split(/\s+/).filter(Boolean);
+      return parts.length >= 2 && parts.every(part => /^[\p{L}.'-]+$/u.test(part)) ? text : null;
+    };
+    const safeContactPerson = Object.prototype.hasOwnProperty.call(req.body, "contact_person")
+      ? (cleanContactPerson(contact_person) || "")
+      : null;
     const shouldSyncManualEmail = (isViralityFilmsCompany || isKopietzCompany || isRC360Company) &&
       Object.prototype.hasOwnProperty.call(req.body, "email");
 
@@ -1753,8 +1768,8 @@ app.patch("/leads/:id", checkJwt, async (req, res) => {
     // inhaber_vorname/nachname aus contact_person ableiten wenn geaendert
     let inhaber_vorname = null;
     let inhaber_nachname = null;
-    if (contact_person) {
-      const parts = contact_person.trim().split(/\s+/).filter(Boolean);
+    if (safeContactPerson) {
+      const parts = safeContactPerson.split(/\s+/).filter(Boolean);
       inhaber_vorname = parts[0] || null;
       inhaber_nachname = parts.slice(1).join(' ') || null;
     }
@@ -1770,6 +1785,11 @@ app.patch("/leads/:id", checkJwt, async (req, res) => {
            contact_person    = COALESCE($7, contact_person),
            managing_director = COALESCE($8, managing_director),
            lead_name         = COALESCE($9, lead_name),
+           street            = CASE WHEN $24::boolean THEN NULLIF($25::text, '') ELSE street END,
+           postal_code       = CASE WHEN $26::boolean THEN NULLIF($27::text, '') ELSE postal_code END,
+           city              = CASE WHEN $28::boolean THEN NULLIF($29::text, '') ELSE city END,
+           industry          = CASE WHEN $30::boolean THEN NULLIF($31::text, '') ELSE industry END,
+           website           = CASE WHEN $32::boolean THEN NULLIF($33::text, '') ELSE website END,
            inhaber_vorname   = CASE WHEN $7::text IS NOT NULL THEN $10::text ELSE inhaber_vorname END,
            inhaber_nachname  = CASE WHEN $7::text IS NOT NULL THEN $11::text ELSE inhaber_nachname END,
            crm_owner         = CASE WHEN $19::boolean THEN NULLIF($12::text, '') ELSE crm_owner END,
@@ -1795,6 +1815,7 @@ app.patch("/leads/:id", checkJwt, async (req, res) => {
                  crm_follow_up AS follow_up,
                  call_approved, call_notes,
                  email, phone, contact_person, managing_director,
+                 street, postal_code, city, industry, website,
                  inhaber_vorname, inhaber_nachname,
                  final_email, final_email_type,
                  updated_at`,
@@ -1805,8 +1826,8 @@ app.patch("/leads/:id", checkJwt, async (req, res) => {
         call_notes ?? null,
         email ?? null,
         phone ?? null,
-        contact_person ?? null,
-        managing_director ?? null,
+        safeContactPerson,
+        safeContactPerson ?? (managing_director ?? null),
         lead_name ?? null,
         inhaber_vorname,
         inhaber_nachname,
@@ -1821,7 +1842,12 @@ app.patch("/leads/:id", checkJwt, async (req, res) => {
         hasNextStep,
         hasFollowUp,
         hasCrmStatus,
-        crm_status ?? null
+        crm_status ?? null,
+        hasStreet, street ?? null,
+        hasPostalCode, postal_code ?? null,
+        hasCity, city ?? null,
+        hasIndustry, industry ?? null,
+        hasWebsite, website ?? null
       ]
     );
 

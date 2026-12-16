@@ -663,12 +663,16 @@ app.post("/scans", checkJwt, async (req, res) => {
 
   try {
     const companyId = getCompanyId(req);
-    const { industry, region, lead_limit } = req.body;
+    const { industry, region, lead_limit, county } = req.body;
 
     if (!companyId || !industry || !region || !lead_limit) {
       return res.status(400).json({
         error: "industry, region und lead_limit sind erforderlich"
       });
+    }
+
+    if (companyId === COMPANY_IDS.ISY_MARKETING && !String(county || "").trim()) {
+      return res.status(400).json({ error: "Für Company 7 muss ein Landkreis ausgewählt werden." });
     }
 
     scanStage = "credit_check";
@@ -695,11 +699,11 @@ app.post("/scans", checkJwt, async (req, res) => {
 
     scanStage = "create_scan";
     const scanInsertSql = `
-      INSERT INTO scans (company_id, industry, region, lead_limit, status, created_at)
-      VALUES ($1, $2, $3, $4, 'queued', NOW())
+      INSERT INTO scans (company_id, industry, region, county, lead_limit, status, created_at)
+      VALUES ($1, $2, $3, $4, $5, 'queued', NOW())
       RETURNING *
     `;
-    const scanInsertValues = [companyId, industry, region, effectiveLimit];
+    const scanInsertValues = [companyId, industry, region, companyId === COMPANY_IDS.ISY_MARKETING ? (String(county || '').trim() || null) : null, effectiveLimit];
     let insertResult;
 
     try {
@@ -749,6 +753,7 @@ app.post("/scans", checkJwt, async (req, res) => {
         ? parsePositiveInt(req.body.max_employees, 200, 100000)
         : parsePositiveInt(req.body.max_employees, 100000, 100000);
       const cityOverride = String(req.body.city || "").trim();
+      const countyOverride = String(req.body.county || "").trim();
       const source = String(req.body.source || (isVFScan ? "apollo_outscraper" : "implisense_serper")).trim();
       const canonicalScanUrl = `${N8N_BASE}/${isVFScan ? "vf-maps-scraper" : isISYScan ? "isy-dashboard-scan" : "rc360-dashboard-scan"}`;
       const scanUrls = [...new Set([
@@ -778,6 +783,7 @@ app.post("/scans", checkJwt, async (req, res) => {
         company_id: companyId,
         industry: newScan.industry,
         region: newScan.region,
+        county: countyOverride || null,
         city: cityOverride || null,
         lead_limit: newScan.lead_limit,
         min_employees: minEmployees,
